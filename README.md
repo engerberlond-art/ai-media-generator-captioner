@@ -1,4 +1,4 @@
-# AI Multimodal Media Studio: Generation, Editing & Captioning Pipeline
+ # AI Multimodal Media Studio: Generation, Editing & Captioning Pipeline
 
 An end-to-end Python FastAPI system that integrates generative and vision AI models to create, edit, and analyze images and videos with structured metadata and captions.
 
@@ -9,7 +9,10 @@ An end-to-end Python FastAPI system that integrates generative and vision AI mod
 - **Multimodal Captioning & Metadata**: Analyze generated or edited media and return structured descriptions and tags in JSON.
 
 ## Setup & Run
-1. Clone the repository:
-   ```bash
-   git clone [https://github.com/engerberlond-art/ai-media-generator-captioner.git](https://github.com/engerberlond-art/ai-media-generator-captioner.git)
-   cd ai-media-generator-captioner
+
+```bash
+git clone https://github.com/engerberlond-art/ai-media-generator-captioner.git
+cd ai-media-generator-captioner
+pip install -r requirements.txt
+cp .env.example .env
+uvicorn app.main:app --reload
