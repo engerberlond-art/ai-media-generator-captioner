@@ -5,6 +5,7 @@ import shutil
 import time
 from fastapi import FastAPI, Request, UploadFile, File, Form, HTTPException
 from fastapi.responses import HTMLResponse
+from google.genai import types
 from pydantic import BaseModel, Field
 from app.config import BASE_DIR, GEMINI_API_KEY, DEFAULT_VISION_MODEL
 
