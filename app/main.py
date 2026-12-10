@@ -570,27 +570,35 @@ async def ui_edit_image(
             return _render_page(active_tab="edit-img", status_msg="Error: Uploaded image is empty.")
 
         mime_type = file.content_type or mimetypes.guess_type(file.filename or "img.png")[0] or "image/png"
-        response = service.client.models.generate_content(
-            model="gemini-2.5-flash-image",
-            contents=[
-                types.Part.from_bytes(data=raw_bytes, mime_type=mime_type),
-                f"Edit this image according to these instructions: {edit_instruction}",
-            ],
-            config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
-        )
-        if response.candidates and response.candidates[0].content:
-            for part in response.candidates[0].content.parts:
-                if part.inline_data and part.inline_data.data:
-                    b64 = base64.b64encode(part.inline_data.data).decode("ascii")
-                    data_url = f"data:image/png;base64,{b64}"
-                    return _render_page(
-                        active_tab="edit-img",
-                        status_msg="Image edited successfully!",
-                        media_html=f'<img src="{data_url}" alt="Edited Image" />',
-                        note_text=f"Applied edit: {edit_instruction}",
-                        download_url=data_url,
-                        download_name="edited_image.png",
-                    )
+        try:
+            response = service.client.models.generate_content(
+                model="gemini-2.5-flash-image",
+                contents=[
+                    types.Part.from_bytes(data=raw_bytes, mime_type=mime_type),
+                    f"Edit this image according to these instructions: {edit_instruction}",
+                ],
+                config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+            )
+            if response.candidates and response.candidates[0].content:
+                for part in response.candidates[0].content.parts:
+                    if part.inline_data and part.inline_data.data:
+                        b64 = base64.b64encode(part.inline_data.data).decode("ascii")
+                        data_url = f"data:image/png;base64,{b64}"
+                        return _render_page(
+                            active_tab="edit-img",
+                            status_msg="Image edited successfully!",
+                            media_html=f'<img src="{data_url}" alt="Edited Image" />',
+                            note_text=f"Applied edit: {edit_instruction}",
+                            download_url=data_url,
+                            download_name="edited_image.png",
+                        )
+        except Exception as quota_exc:
+            err_str = str(quota_exc)
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                return _render_page(
+                    active_tab="edit-img",
+                    status_msg="Error: Gemini image-editing free quota reached (429). Please try again later or check API billing/quota.",
+                )
 
         enhanced = service.enhance_prompt(f"Edited image based on request: {edit_instruction}", "hd")
         data_url, _ = service.generate_image_data_url(enhanced, "16:9", "hd")
@@ -603,16 +611,8 @@ async def ui_edit_image(
             download_name="edited_image.png",
         )
     except Exception as exc:
-        return _render_page(active_tab="edit-img", status_msg=f"Error: {exc}")
-
-
-@app.post("/ui/edit-video", response_class=HTMLResponse, tags=["UI"])
-async def ui_edit_video(
-    edit_instruction: str = Form(...),
-    file: UploadFile = File(...),
-) -> str:
-    try:
-        raw_bytes = await file.read()
+        short_err = str(exc).splitlines()[0] if str(exc) else "Unknown error"
+        return _render_page(active_tab="edit-img", status_msg=f"Error: {short_err[:220]}")
         if not raw_bytes:
             return _render_page(active_tab="edit-vid", status_msg="Error: Uploaded video is empty.")
 
