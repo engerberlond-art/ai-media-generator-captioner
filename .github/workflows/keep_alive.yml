@@ -1,4 +1,4 @@
-name: Keep Alive
+name: Keep Render App Alive
 ​on:
 schedule:
 - cron: "*/10 * * * *"
@@ -7,4 +7,5 @@ workflow_dispatch:
 ping:
 runs-on: ubuntu-latest
 steps:
-- run: curl -fsS --max-time 30 "https://ai-media-generator-captioner.onrender.com/health" || exit 0
+- name: Ping health endpoint
+run: curl -fsS --max-time 30 "https://ai-media-generator-captioner.onrender.com/health" || exit 0
