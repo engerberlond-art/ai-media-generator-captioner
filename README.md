@@ -8,11 +8,8 @@ Media Editing: Apply prompt-driven edits to uploaded images or videos and return
 Multimodal Captioning & Metadata: Analyze generated or edited media and return structured descriptions and tags in JSON.
 Keep-Alive Automation: Includes a GitHub Actions workflow (main.yml) to ping /health periodically on Render free hosting.
 Setup & Run
-git clone https://github.com/engerberlond-art/ai-media-generator-captioner.git
-cd ai-media-generator-captioner
-pip install -r requirements.txt
-cp .env.example .env
-uvicorn app.main:app --reload
+git clone https://github.com/engerberlond-art/ai-media-generator-captioner.git cd ai-media-generator-captioner pip install -r requirements.txt cp .env.example .env uvicorn app.main:app --reload
+
 Make sure to set GEMINI_API_KEY inside your .env file before starting the server.
 
 Notes, Limitations & Potential Errors
