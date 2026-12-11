@@ -1,4 +1,4 @@
- name: Keep Alive
+name: Keep Alive
 ​on:
 schedule:
 - cron: "*/10 * * * *"
