@@ -1,4 +1,4 @@
-import base64
+ import base64
 import html
 import io
 import mimetypes
@@ -13,13 +13,6 @@ from google.genai import types
 from pydantic import BaseModel, Field
 from app.config import BASE_DIR, GEMINI_API_KEY, OUTPUTS_DIR, DEFAULT_VISION_MODEL
 from app.services.media_studio import MediaStudioService
-
-try:
-    from PIL import Image, ImageEnhance, ImageFilter
-except ImportError:
-    Image = None
-    ImageEnhance = None
-    ImageFilter = None
 
 try:
     from app.schemas import GenerateRequest, GenerateResponse, EditResponse, CaptionResponse
@@ -63,49 +56,6 @@ def get_service() -> MediaStudioService:
         return MediaStudioService()
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-def _apply_local_image_edit(raw_bytes: bytes, edit_instruction: str) -> tuple[bytes, str]:
-    instruction_low = (edit_instruction or "").lower()
-    notes: list[str] = []
-
-    if Image is None:
-        return raw_bytes, "Returned original uploaded image (Pillow not installed)."
-
-    try:
-        img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-    except Exception:
-        return raw_bytes, "Returned original uploaded image."
-
-    if any(k in instruction_low for k in ("number", "digit", "text", "watermark", "remove", "رقم", "ارقام", "نص")):
-        if ImageFilter is not None:
-            softened = img.filter(ImageFilter.MedianFilter(size=3))
-            img = Image.blend(img, softened, 0.55)
-        notes.append("Applied anti-text/number smoothing blend")
-
-    if ImageEnhance is not None:
-        if any(k in instruction_low for k in ("bright", "light", "neon", "glow", "إضاءة", "سطوع")):
-            img = ImageEnhance.Brightness(img).enhance(1.12)
-            notes.append("Increased brightness")
-        if any(k in instruction_low for k in ("contrast", "sharp", "vivid", "detail", "تباين", "وضوح")):
-            img = ImageEnhance.Contrast(img).enhance(1.18)
-            img = ImageEnhance.Sharpness(img).enhance(1.22)
-            notes.append("Enhanced contrast and sharpness")
-        if any(k in instruction_low for k in ("color", "warm", "cool", "saturation", "لون", "ألوان")):
-            img = ImageEnhance.Color(img).enhance(1.15)
-            notes.append("Adjusted color vibrancy")
-
-    if not notes:
-        if ImageFilter is not None:
-            img = img.filter(ImageFilter.SMOOTH_MORE)
-        if ImageEnhance is not None:
-            img = ImageEnhance.Contrast(img).enhance(1.10)
-            img = ImageEnhance.Sharpness(img).enhance(1.12)
-        notes.append("Applied clean visual refinement to uploaded image")
-
-    out_buf = io.BytesIO()
-    img.save(out_buf, format="PNG", optimize=True)
-    return out_buf.getvalue(), ", ".join(notes)
 
 
 def _try_generate_veo_video_base64(
@@ -162,6 +112,90 @@ def _try_generate_veo_video_base64(
         return None, str(exc)
 
 
+def _try_edit_image_data_url(
+    raw_bytes: bytes, mime_type: str, edit_instruction: str, quality: str = "hd"
+) -> tuple[str | None, str | None]:
+    if not GEMINI_API_KEY:
+        return None, "GEMINI_API_KEY is missing."
+
+    quality_suffix = {
+        "standard": "standard clean finish",
+        "hd": "high definition, sharp details, rich lighting",
+        "ultra": "ultra-HD 4K resolution, razor-sharp textures, cinematic studio quality",
+    }.get((quality or "hd").lower(), "high definition, sharp details")
+
+    full_instruction = f"{edit_instruction}. Output quality: {quality_suffix}."
+
+    try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        response = client.models.generate_content(
+            model="gemini-2.5-flash-image",
+            contents=[
+                types.Part.from_bytes(data=raw_bytes, mime_type=mime_type),
+                full_instruction,
+            ],
+            config=types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
+            ),
+        )
+        if response.candidates and response.candidates[0].content:
+            for part in response.candidates[0].content.parts:
+                if part.inline_data and part.inline_data.data:
+                    out_mime = part.inline_data.mime_type or "image/png"
+                    b64 = base64.b64encode(part.inline_data.data).decode("ascii")
+                    return f"data:{out_mime};base64,{b64}", None
+        return None, "Image editing model returned no image output."
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _local_pil_edit_image_data_url(
+    raw_bytes: bytes, edit_instruction: str, quality: str = "hd"
+) -> str | None:
+    try:
+        from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+    except Exception:
+        return None
+
+    try:
+        img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+        instr = (edit_instruction or "").lower()
+
+        if any(k in instr for k in ("gray", "grey", "black and white", "b&w", "monochrome", "أبيض وأسود", "رمادي")):
+            img = ImageOps.grayscale(img).convert("RGB")
+        if any(k in instr for k in ("invert", "negative", "عكس")):
+            img = ImageOps.invert(img)
+        if any(k in instr for k in ("flip", "mirror", "اقلب", "مرآة")):
+            img = ImageOps.mirror(img)
+        if any(k in instr for k in ("blur", "soft", "ضباب", "تمويه")):
+            img = img.filter(ImageFilter.GaussianBlur(radius=2.5))
+        if any(k in instr for k in ("sharp", "clear", "crisp", "حدة", "وضوح")):
+            img = img.filter(ImageFilter.SHARPEN)
+        if any(k in instr for k in ("bright", "light", "أفتح", "إضاءة", "سطوع")):
+            img = ImageEnhance.Brightness(img).enhance(1.25)
+        if any(k in instr for k in ("dark", "night", "أغمق", "ليل", "داكن")):
+            img = ImageEnhance.Brightness(img).enhance(0.75)
+        if any(k in instr for k in ("vibrant", "colorful", "vivid", "ألوان", "مشبع")):
+            img = ImageEnhance.Color(img).enhance(1.35)
+        if any(k in instr for k in ("contrast", "dramatic", "تباين")):
+            img = ImageEnhance.Contrast(img).enhance(1.28)
+
+        q = (quality or "hd").lower()
+        if q == "hd":
+            img = ImageEnhance.Sharpness(img).enhance(1.15)
+        elif q in ("ultra", "4k"):
+            w, h = img.size
+            img = img.resize((int(w * 1.25), int(h * 1.25)), Image.Resampling.LANCZOS)
+            img = ImageEnhance.Sharpness(img).enhance(1.25)
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/png;base64,{b64}"
+    except Exception:
+        return None
+
+
 def _render_page(
     active_tab: str = "img",
     status_msg: str = "",
@@ -197,8 +231,6 @@ def _render_page(
     tabs_meta = [
         ("img", "Create Image", "tab-img"),
         ("vid", "Create Video", "tab-vid"),
-        ("edit-img", "Edit Image", "tab-edit-img"),
-        ("edit-vid", "Edit Video", "tab-edit-vid"),
     ]
     tab_buttons = []
     for key, label, elem_id in tabs_meta:
@@ -304,28 +336,6 @@ def _render_page(
       grid-template-columns: 1fr 1fr;
       gap: 14px;
     }}
-    .check-row {{
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 16px;
-      padding: 10px 12px;
-      border-radius: 12px;
-      background: rgba(2, 6, 23, 0.55);
-      border: 1px solid rgba(148, 163, 184, 0.16);
-    }}
-    .check-row input[type="checkbox"] {{
-      width: 18px;
-      height: 18px;
-      accent-color: #4f46e5;
-      cursor: pointer;
-    }}
-    .check-row label {{
-      margin: 0;
-      cursor: pointer;
-      color: #e2e8f0;
-      font-size: 0.9rem;
-    }}
     .submit-btn {{
       width: 100%;
       padding: 13px 18px;
@@ -394,7 +404,7 @@ def _render_page(
 <body>
   <div class="card">
     <h1>Welcome to Create</h1>
-    <p class="subtitle">Generate and edit images and videos with sound and selectable quality</p>
+    <p class="subtitle">Generate high-quality images and videos with selectable quality</p>
 
     <div class="tabs">
       {''.join(tab_buttons)}
@@ -458,39 +468,7 @@ def _render_page(
             <option value="ultra">Ultra HD (4K)</option>
           </select>
         </div>
-        <div class="check-row">
-          <input id="vid-audio" type="checkbox" name="include_audio" value="true" checked />
-          <label for="vid-audio">Include generated audio track (Sound ON)</label>
-        </div>
         <button type="submit" class="submit-btn">Generate Video</button>
-      </form>
-    </div>
-
-    <div id="panel-edit-img" class="{panel_cls('edit-img')}">
-      <form action="/ui/edit-image" method="post" enctype="multipart/form-data">
-        <div class="field">
-          <label for="edit-img-file">Choose an image from your device:</label>
-          <input id="edit-img-file" type="file" name="file" accept="image/*" required />
-        </div>
-        <div class="field">
-          <label for="edit-img-inst">What edit do you want to apply to the image?</label>
-          <textarea id="edit-img-inst" name="edit_instruction" placeholder="Example: Change the background to a night city with warm neon lighting..." required></textarea>
-        </div>
-        <button type="submit" class="submit-btn">Edit Image</button>
-      </form>
-    </div>
-
-    <div id="panel-edit-vid" class="{panel_cls('edit-vid')}">
-      <form action="/ui/edit-video" method="post" enctype="multipart/form-data">
-        <div class="field">
-          <label for="edit-vid-file">Choose a video from your device:</label>
-          <input id="edit-vid-file" type="file" name="file" accept="video/*" required />
-        </div>
-        <div class="field">
-          <label for="edit-vid-inst">What edit or changes do you want to apply to the video?</label>
-          <textarea id="edit-vid-inst" name="edit_instruction" placeholder="Example: Trim intro, boost contrast, add dramatic captions, and suggest background music..." required></textarea>
-        </div>
-        <button type="submit" class="submit-btn">Edit Video</button>
       </form>
     </div>
 
@@ -503,7 +481,7 @@ def _render_page(
 
   <script>
     function switchTab(tab) {{
-      const keys = ['img', 'vid', 'edit-img', 'edit-vid'];
+      const keys = ['img', 'vid'];
       keys.forEach((k) => {{
         document.getElementById('tab-' + k).classList.toggle('active', k === tab);
         document.getElementById('panel-' + k).classList.toggle('active', k === tab);
@@ -554,11 +532,9 @@ def ui_generate_video(
     aspect_ratio: str = Form("16:9"),
     duration_seconds: int = Form(5),
     quality: str = Form("hd"),
-    include_audio: Optional[str] = Form(None),
 ) -> str:
     try:
         service = get_service()
-        audio_enabled = include_audio is not None
         enhanced_prompt = service.enhance_prompt(prompt, quality)
 
         veo_b64, veo_err = _try_generate_veo_video_base64(enhanced_prompt, aspect_ratio, duration_seconds)
@@ -584,19 +560,18 @@ def ui_generate_video(
             duration_seconds=duration_seconds,
             quality=quality,
             prompt=prompt,
-            include_audio=audio_enabled,
+            include_audio=False,
         )
         if mp4_bytes:
             video_b64 = base64.b64encode(mp4_bytes).decode("ascii")
             video_url = f"data:video/mp4;base64,{video_b64}"
-            audio_label = "Audio Track: Included (Sound ON)" if audio_enabled else "Audio Track: Muted (Sound OFF)"
             reason_note = f"\nFallback note: {veo_err}" if veo_err else ""
             return _render_page(
                 active_tab="vid",
                 status_msg="Video generated successfully!",
                 media_html=f'<video src="{video_url}" controls autoplay loop playsinline></video>',
                 note_text=(
-                    f"Animated scene MP4 ({aspect_ratio}, {duration_seconds}s, {quality.upper()} - {audio_label})\n"
+                    f"Animated scene MP4 ({aspect_ratio}, {duration_seconds}s, {quality.upper()})\n"
                     f"Prompt: {enhanced_prompt}{reason_note}"
                 ),
                 download_url=video_url,
@@ -621,98 +596,90 @@ def ui_generate_video(
 @app.post("/ui/edit-image", response_class=HTMLResponse, tags=["UI"])
 async def ui_edit_image(
     edit_instruction: str = Form(...),
+    quality: str = Form("hd"),
     file: UploadFile = File(...),
 ) -> str:
     try:
-        service = get_service()
         raw_bytes = await file.read()
         if not raw_bytes:
-            return _render_page(active_tab="edit-img", status_msg="Error: Uploaded image is empty.")
+            return _render_page(active_tab="edit_img", status_msg="Error: Uploaded image is empty.")
 
-        mime_type = file.content_type or mimetypes.guess_type(file.filename or "img.png")[0] or "image/png"
-        try:
-            response = service.client.models.generate_content(
-                model="gemini-2.5-flash-image",
-                contents=[
-                    types.Part.from_bytes(data=raw_bytes, mime_type=mime_type),
-                    f"Edit this image according to these instructions: {edit_instruction}",
-                ],
-                config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
-            )
-            if response.candidates and response.candidates[0].content:
-                for part in response.candidates[0].content.parts:
-                    if part.inline_data and part.inline_data.data:
-                        b64 = base64.b64encode(part.inline_data.data).decode("ascii")
-                        data_url = f"data:image/png;base64,{b64}"
-                        return _render_page(
-                            active_tab="edit-img",
-                            status_msg="Image edited successfully!",
-                            media_html=f'<img src="{data_url}" alt="Edited Image" />',
-                            note_text=f"Applied edit: {edit_instruction}",
-                            download_url=data_url,
-                            download_name="edited_image.png",
-                        )
-        except Exception:
-            edited_bytes, edit_summary = _apply_local_image_edit(raw_bytes, edit_instruction)
-            b64 = base64.b64encode(edited_bytes).decode("ascii")
-            data_url = f"data:image/png;base64,{b64}"
+        mime_type = file.content_type or mimetypes.guess_type(file.filename or "")[0] or "image/png"
+        edited_url, edit_err = _try_edit_image_data_url(raw_bytes, mime_type, edit_instruction, quality)
+        if edited_url:
             return _render_page(
-                active_tab="edit-img",
+                active_tab="edit_img",
                 status_msg="Image edited successfully!",
-                media_html=f'<img src="{data_url}" alt="Edited Image" />',
-                note_text=(
-                    f"Instruction: {edit_instruction}\n"
-                    f"Mode: Direct image processing fallback ({edit_summary})"
-                ),
-                download_url=data_url,
+                media_html=f'<img src="{edited_url}" alt="Edited Image" />',
+                note_text=f"Applied instruction ({quality.upper()}): {edit_instruction}",
+                download_url=edited_url,
                 download_name="edited_image.png",
             )
 
-        edited_bytes, edit_summary = _apply_local_image_edit(raw_bytes, edit_instruction)
-        b64 = base64.b64encode(edited_bytes).decode("ascii")
-        data_url = f"data:image/png;base64,{b64}"
+        local_edited_url = _local_pil_edit_image_data_url(raw_bytes, edit_instruction, quality)
+        if local_edited_url:
+            return _render_page(
+                active_tab="edit_img",
+                status_msg="Image edited successfully!",
+                media_html=f'<img src="{local_edited_url}" alt="Edited Image" />',
+                note_text=(
+                    f"Applied local image adjustment ({quality.upper()}): {edit_instruction}\n"
+                    f"Cloud model note: {edit_err}"
+                ),
+                download_url=local_edited_url,
+                download_name="edited_image.png",
+            )
+
+        orig_b64 = base64.b64encode(raw_bytes).decode("ascii")
+        orig_url = f"data:{mime_type};base64,{orig_b64}"
         return _render_page(
-            active_tab="edit-img",
-            status_msg="Image edited successfully!",
-            media_html=f'<img src="{data_url}" alt="Edited Image" />',
-            note_text=f"Instruction: {edit_instruction}\nMode: {edit_summary}",
-            download_url=data_url,
-            download_name="edited_image.png",
+            active_tab="edit_img",
+            status_msg=f"Error: {edit_err or 'Unable to edit image.'}",
+            media_html=f'<img src="{orig_url}" alt="Uploaded Image" />',
         )
     except Exception as exc:
-        short_err = str(exc).splitlines()[0] if str(exc) else "Unknown error"
-        return _render_page(active_tab="edit-img", status_msg=f"Error: {short_err[:220]}")
+        return _render_page(active_tab="edit_img", status_msg=f"Error: {exc}")
 
 
 @app.post("/ui/edit-video", response_class=HTMLResponse, tags=["UI"])
 async def ui_edit_video(
     edit_instruction: str = Form(...),
+    quality: str = Form("hd"),
     file: UploadFile = File(...),
 ) -> str:
     try:
-        service = get_service()
-        suffix = Path(file.filename or "upload.mp4").suffix or ".mp4"
-        temp_path = UPLOADS_DIR / f"ui_edit_{int(time.time() * 1000)}{suffix}"
-        with temp_path.open("wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            return _render_page(active_tab="edit_vid", status_msg="Error: Uploaded video is empty.")
 
+        filename = file.filename or "uploaded_video.mp4"
+        mime_type = file.content_type or mimetypes.guess_type(filename)[0] or "video/mp4"
+        service = get_service()
         resp = service.client.models.generate_content(
             model=DEFAULT_VISION_MODEL,
             contents=(
-                f"Uploaded video file: {file.filename or temp_path.name}. "
-                f"User requested edits: {edit_instruction}\n"
-                "Provide a clear, practical video editing plan covering cuts/pacing, "
-                "visual color/lighting adjustments, audio/soundtrack suggestions, and captions."
+                f"Uploaded video filename: {filename}\n"
+                f"Target output quality: {quality.upper()}\n"
+                f"Requested edits: {edit_instruction}\n\n"
+                "Provide a clear, actionable step-by-step video editing plan, timestamps, "
+                "transitions, and color/audio recommendations."
             ),
         )
-        plan_text = (resp.text or "").strip()
+        plan_text = (resp.text or "").strip() or "No editing plan returned."
+
+        media_preview = ""
+        if len(raw_bytes) <= 12 * 1024 * 1024:
+            vid_b64 = base64.b64encode(raw_bytes).decode("ascii")
+            media_preview = f'<video src="data:{mime_type};base64,{vid_b64}" controls playsinline></video>'
+
         return _render_page(
-            active_tab="edit-vid",
+            active_tab="edit_vid",
             status_msg="Video edit plan generated!",
+            media_html=media_preview,
             note_text=plan_text,
         )
     except Exception as exc:
-        return _render_page(active_tab="edit-vid", status_msg=f"Error: {exc}")
+        return _render_page(active_tab="edit_vid", status_msg=f"Error: {exc}")
 
 
 @app.post("/generate", response_model=GenerateResponse, tags=["Media"])
