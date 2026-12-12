@@ -26,7 +26,7 @@ uvicorn app.main:app --reload
 ```
 ​Start the development server:
  
-##Notes, Limitations & Potential Errors
+## Notes, Limitations & Potential Errors
 ​API Quota, Rate Limits & Network Timeouts: External AI model requests or fallback image/video providers may occasionally fail, hit rate limits, or time out—especially on free hosting tiers or heavy prompts. When primary models are unavailable, the service attempts fallback paths where supported, or returns a clear error message.
 ​Video Generation Constraints: Cloud video models may have duration limits, model/account availability restrictions, or longer processing times. If cloud video generation is unavailable or times out, the app may fall back to frame-based MP4 assembly or a keyframe preview.
 ​Free Tier Cold Starts & Resource Limits: On free cloud instances (such as Render), memory limits, temporary storage resets, or request timeouts can cause occasional errors during large uploads or multi-frame video rendering.
